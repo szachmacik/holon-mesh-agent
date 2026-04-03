@@ -1,0 +1,15 @@
+{
+  "name": "holon-mesh-agent",
+  "version": "1.0.0",
+  "description": "Holon Neural Mesh Heartbeat Agent — WebSocket node connector",
+  "main": "heartbeat.js",
+  "scripts": {
+    "start": "node heartbeat.js"
+  },
+  "dependencies": {
+    "ws": "^8.16.0"
+  },
+  "engines": {
+    "node": ">=16"
+  }
+}
