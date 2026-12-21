@@ -30,6 +30,8 @@ const NODE_NAME  = process.env.NODE_NAME  || os.hostname().toUpperCase();
 const NODE_TIER  = parseInt(process.env.NODE_TIER || "2");
 const NODE_DOMAIN = process.env.NODE_DOMAIN || `${NODE_ID}.ofshore.dev`;
 const NODE_COLOR = process.env.NODE_COLOR || "#00d4ff";
+const MESH_API_TOKEN = process.env.MESH_API_TOKEN || "";
+const ALLOW_REMOTE_COMMANDS = process.env.MESH_ALLOW_REMOTE_COMMANDS === "true";
 const HEARTBEAT_INTERVAL = parseInt(process.env.HEARTBEAT_INTERVAL || "30000");
 
 // ── State ──────────────────────────────────────────────────────────────────────
@@ -71,6 +73,7 @@ function connect() {
     const metrics = getSystemMetrics();
     ws.send(JSON.stringify({
       type: "REGISTER",
+      token: MESH_API_TOKEN,
       nodeId: NODE_ID,
       name: NODE_NAME,
       tier: NODE_TIER,
@@ -171,7 +174,7 @@ function handleSignal(signal) {
 
     case "TASK":
       // Execute task payload
-      if (signal.payload?.command) {
+      if (signal.payload?.command && ALLOW_REMOTE_COMMANDS) {
         try {
           const result = execSync(signal.payload.command, { timeout: 10000 }).toString().trim();
           sendSignal({
@@ -190,6 +193,8 @@ function handleSignal(signal) {
             payload: { success: false, error: e.message, nodeId: NODE_ID },
           });
         }
+      } else if (signal.payload?.command) {
+        sendSignal({ type: "RESPONSE", sourceId: NODE_ID, targets: [signal.sourceId], routing: "SHORTEST_PATH", payload: { success: false, error: "Remote command execution is disabled on this node", nodeId: NODE_ID } });
       }
       break;
 
