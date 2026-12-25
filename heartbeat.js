@@ -17,13 +17,16 @@
  *   NODE_TIER     - 0=orchestrator, 1=archangel, 2=angel (default: 2)
  *   NODE_DOMAIN   - Public domain of this node
  *   NODE_COLOR    - Hex color for visualization
+ *   MESH_TOKEN    - Shared secret. Required: TASK signals are refused without it.
  */
 
 const WebSocket = require("ws");
 const os = require("os");
+const crypto = require("crypto");
 const { execSync } = require("child_process");
 
 // ── Config ─────────────────────────────────────────────────────────────────────
+const MESH_TOKEN = process.env.MESH_TOKEN;
 const MESH_URL   = process.env.MESH_URL   || "wss://mesh.ofshore.dev/ws";
 const NODE_ID    = process.env.NODE_ID    || os.hostname();
 const NODE_NAME  = process.env.NODE_NAME  || os.hostname().toUpperCase();
@@ -38,6 +41,16 @@ let reconnectTimer = null;
 let heartbeatTimer = null;
 let registered = false;
 let signalHandlers = new Map();
+
+// ── Authorization ──────────────────────────────────────────────────────────────
+// Compare SHA-256 digests so timingSafeEqual always gets equal-length buffers.
+// Fails closed: when MESH_TOKEN is unset, nothing is authorized.
+function tokenMatches(provided) {
+  if (!MESH_TOKEN || typeof provided !== "string") return false;
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(MESH_TOKEN).digest();
+  return crypto.timingSafeEqual(a, b);
+}
 
 // ── System metrics ─────────────────────────────────────────────────────────────
 function getSystemMetrics() {
@@ -78,6 +91,7 @@ function connect() {
       color: NODE_COLOR,
       status: "healthy",
       latency: 0,
+      token: MESH_TOKEN,
       ...metrics,
     }));
 
@@ -144,7 +158,11 @@ function connect() {
 // ── Signal handler ─────────────────────────────────────────────────────────────
 function handleSignal(signal) {
   if (!signal) return;
-  console.log(`[SIGNAL] ${signal.type} from ${signal.sourceId} | payload:`, signal.payload);
+  // Never log the shared secret that TASK signals carry.
+  const loggedPayload = signal.payload && typeof signal.payload === "object"
+    ? { ...signal.payload, token: signal.payload.token !== undefined ? "[redacted]" : undefined }
+    : signal.payload;
+  console.log(`[SIGNAL] ${signal.type} from ${signal.sourceId} | payload:`, loggedPayload);
 
   // Built-in handlers
   switch (signal.type) {
@@ -169,7 +187,19 @@ function handleSignal(signal) {
       });
       break;
 
-    case "TASK":
+    case "TASK": {
+      // Only execute commands that carry the shared MESH_TOKEN
+      if (!tokenMatches(signal.payload?.token)) {
+        console.warn(`[TASK] Refused TASK from ${signal.sourceId}: unauthorized`);
+        sendSignal({
+          type: "RESPONSE",
+          sourceId: NODE_ID,
+          targets: [signal.sourceId],
+          routing: "SHORTEST_PATH",
+          payload: { success: false, error: "unauthorized", nodeId: NODE_ID },
+        });
+        break;
+      }
       // Execute task payload
       if (signal.payload?.command) {
         try {
@@ -192,6 +222,7 @@ function handleSignal(signal) {
         }
       }
       break;
+    }
 
     case "BROADCAST":
       console.log(`[BROADCAST] Message from ${signal.sourceId}:`, signal.payload);
@@ -222,6 +253,9 @@ connect();
 console.log(`[HEARTBEAT] Agent started`);
 console.log(`[HEARTBEAT] Node: ${NODE_ID} (${NODE_NAME}) | Tier: ${NODE_TIER} | Domain: ${NODE_DOMAIN}`);
 console.log(`[HEARTBEAT] Mesh: ${MESH_URL}`);
+if (!MESH_TOKEN) {
+  console.warn("[HEARTBEAT] MESH_TOKEN is not set: the orchestrator will reject this node's REGISTER and TASK signals will be refused");
+}
 
 // Graceful shutdown
 process.on("SIGTERM", () => {
